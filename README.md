@@ -12,7 +12,7 @@ DATUM turns every project meeting into structured, connected business knowledge 
 ![Tech Stack](https://img.shields.io/badge/Supabase-PostgreSQL-3FCF8E?logo=supabase)
 ![Tech Stack](https://img.shields.io/badge/n8n-Automation-EA4B71?logo=n8n)
 ![Tech Stack](https://img.shields.io/badge/Groq-LLaMA_3.3-F55036)
-![CI](https://github.com/<YOUR_GITHUB_USERNAME>/datum/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/AbdullahButt-00/datum-os/actions/workflows/ci.yml/badge.svg)
 
 ---
 
@@ -154,7 +154,7 @@ Run `database/schema.sql` in the Supabase SQL editor, then optionally `database/
 
 1. **Clone and configure environment**
    ```bash
-   git clone https://github.com/<YOUR_GITHUB_USERNAME>/datum.git
+   git clone https://github.com/AbdullahButt-00/datum-os.git
    cd datum
    cp .env.example .env
    ```
