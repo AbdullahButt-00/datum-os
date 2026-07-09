@@ -1,0 +1,93 @@
+{
+  "name": "DATUM - 01 Project Management",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "projects/create", "responseMode": "responseNode" },
+      "id": "wh-create", "name": "Webhook: Create Project", "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2, "position": [200, 0]
+    },
+    {
+      "parameters": {
+        "operation": "create", "tableId": "projects",
+        "fieldsUi": { "fieldValues": [
+          { "fieldId": "company_id", "fieldValue": "={{$json.body.company_id}}" },
+          { "fieldId": "name", "fieldValue": "={{$json.body.name}}" },
+          { "fieldId": "client_name", "fieldValue": "={{$json.body.client_name}}" },
+          { "fieldId": "status", "fieldValue": "planning" }
+        ] }
+      },
+      "id": "sb-create", "name": "Supabase: Insert Project", "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1, "position": [420, 0], "credentials": { "supabaseApi": { "id": "1", "name": "Supabase account" } }
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{$json}}" },
+      "id": "resp-create", "name": "Respond", "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1, "position": [640, 0]
+    },
+    {
+      "parameters": { "httpMethod": "GET", "path": "projects", "responseMode": "responseNode" },
+      "id": "wh-list", "name": "Webhook: List Projects", "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2, "position": [200, 180]
+    },
+    {
+      "parameters": { "operation": "getAll", "tableId": "projects", "filterType": "manual",
+        "filters": { "conditions": [{ "keyName": "company_id", "condition": "eq", "keyValue": "={{$json.query.company_id}}" }] } },
+      "id": "sb-list", "name": "Supabase: List Projects", "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1, "position": [420, 180], "credentials": { "supabaseApi": { "id": "1", "name": "Supabase account" } }
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{$json}}" },
+      "id": "resp-list", "name": "Respond List", "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1, "position": [640, 180]
+    },
+    {
+      "parameters": { "httpMethod": "PATCH", "path": "projects/:id", "responseMode": "responseNode" },
+      "id": "wh-update", "name": "Webhook: Update Project", "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2, "position": [200, 360]
+    },
+    {
+      "parameters": { "operation": "update", "tableId": "projects",
+        "filterType": "manual", "filters": { "conditions": [{ "keyName": "id", "condition": "eq", "keyValue": "={{$json.params.id}}" }] },
+        "fieldsUi": { "fieldValues": [
+          { "fieldId": "status", "fieldValue": "={{$json.body.status}}" },
+          { "fieldId": "updated_at", "fieldValue": "={{$now}}" }
+        ] } },
+      "id": "sb-update", "name": "Supabase: Update Project", "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1, "position": [420, 360], "credentials": { "supabaseApi": { "id": "1", "name": "Supabase account" } }
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{$json}}" },
+      "id": "resp-update", "name": "Respond Update", "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1, "position": [640, 360]
+    },
+    {
+      "parameters": { "httpMethod": "DELETE", "path": "projects/:id", "responseMode": "responseNode" },
+      "id": "wh-archive", "name": "Webhook: Archive Project", "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2, "position": [200, 540]
+    },
+    {
+      "parameters": { "operation": "update", "tableId": "projects",
+        "filterType": "manual", "filters": { "conditions": [{ "keyName": "id", "condition": "eq", "keyValue": "={{$json.params.id}}" }] },
+        "fieldsUi": { "fieldValues": [{ "fieldId": "status", "fieldValue": "archived" }] } },
+      "id": "sb-archive", "name": "Supabase: Archive Project", "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1, "position": [420, 540], "credentials": { "supabaseApi": { "id": "1", "name": "Supabase account" } }
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{$json}}" },
+      "id": "resp-archive", "name": "Respond Archive", "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1, "position": [640, 540]
+    }
+  ],
+  "connections": {
+    "Webhook: Create Project": { "main": [[{ "node": "Supabase: Insert Project", "type": "main", "index": 0 }]] },
+    "Supabase: Insert Project": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] },
+    "Webhook: List Projects": { "main": [[{ "node": "Supabase: List Projects", "type": "main", "index": 0 }]] },
+    "Supabase: List Projects": { "main": [[{ "node": "Respond List", "type": "main", "index": 0 }]] },
+    "Webhook: Update Project": { "main": [[{ "node": "Supabase: Update Project", "type": "main", "index": 0 }]] },
+    "Supabase: Update Project": { "main": [[{ "node": "Respond Update", "type": "main", "index": 0 }]] },
+    "Webhook: Archive Project": { "main": [[{ "node": "Supabase: Archive Project", "type": "main", "index": 0 }]] },
+    "Supabase: Archive Project": { "main": [[{ "node": "Respond Archive", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

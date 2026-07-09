@@ -1,0 +1,275 @@
+{
+  "name": "DATUM - 07 Project Health",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 */6 * * *"
+            }
+          ]
+        }
+      },
+      "id": "cron-6h",
+      "name": "Schedule: Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "projects",
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "active"
+            }
+          ]
+        }
+      },
+      "id": "sb-active-projects",
+      "name": "Supabase: Get Active Projects",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        420,
+        0
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "tasks",
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "project_id",
+              "condition": "eq",
+              "keyValue": "={{$json.id}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-project-tasks",
+      "name": "Supabase: Get Project Tasks",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        640,
+        -100
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "meetings",
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "project_id",
+              "condition": "eq",
+              "keyValue": "={{$json.id}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-project-meetings",
+      "name": "Supabase: Get Project Meetings",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        640,
+        40
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs ONCE TOTAL (mode: \"Run Once for All Items\"), looping internally over\n// every active project to produce exactly one health snapshot per project.\n//\n// Two bugs fixed here, same root cause as Workflow 06's daily brief:\n// 1. RACE CONDITION: Get Project Tasks and Get Project Meetings run in\n//    parallel and both fed the same input on this node -- n8n runs a node\n//    as soon as EITHER parallel branch delivers data, not after BOTH do,\n//    so this could execute before one of them had even finished. Fixed by\n//    routing both through a Merge node (Append mode genuinely waits for\n//    all inputs) before reaching here.\n// 2. DATA LEAKAGE: .all() on a node referenced by name returns everything\n//    that node ever produced across ALL projects' parallel branches in\n//    this execution, not just the current project's -- since this runs on\n//    the service-role credential (bypassing RLS), every project's health\n//    score would've silently included every OTHER project's tasks and\n//    meetings mixed in. Now explicitly filtered to each project's own id.\nconst projects = $('Supabase: Get Active Projects').all().map(i => i.json).filter(p => p && p.id);\nconst allTasks = $('Supabase: Get Project Tasks').all().map(i => i.json).filter(t => t && t.id);\nconst allMeetings = $('Supabase: Get Project Meetings').all().map(i => i.json).filter(m => m && m.id);\n\nreturn projects.map(project => {\n  const tasks = allTasks.filter(t => t.project_id === project.id);\n  const meetings = allMeetings.filter(m => m.project_id === project.id);\n\n  const completed = tasks.filter(t => t.status === 'completed').length;\n  const completionRate = tasks.length ? (completed / tasks.length) * 100 : 100;\n  const overdue = tasks.filter(t => t.due_date && new Date(t.due_date) < new Date() && t.status !== 'completed').length;\n  const blocked = tasks.filter(t => t.status === 'blocked').length;\n\n  let score = 100;\n  score -= overdue * 5;\n  score -= blocked * 4;\n  score -= (100 - completionRate) * 0.2;\n  score = Math.max(0, Math.min(100, score));\n\n  let status = 'healthy';\n  if (score < 50) status = 'at_risk';\n  else if (score < 75) status = 'needs_attention';\n\n  const sorted = [...meetings].sort((a, b) => new Date(b.meeting_date) - new Date(a.meeting_date));\n  let freqDays = null;\n  if (sorted.length >= 2) {\n    const diffs = [];\n    for (let i = 0; i < sorted.length - 1; i++) {\n      diffs.push((new Date(sorted[i].meeting_date) - new Date(sorted[i + 1].meeting_date)) / 86400000);\n    }\n    freqDays = diffs.reduce((a, b) => a + b, 0) / diffs.length;\n  }\n\n  return {\n    json: {\n      company_id: project.company_id,\n      project_id: project.id,\n      score,\n      status,\n      task_completion_rate: completionRate,\n      overdue_task_count: overdue,\n      open_risk_count: blocked,\n      meeting_frequency_days: freqDays\n    }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "fn-calc-health",
+      "name": "Function: Calculate Health Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "tableId": "project_health",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "company_id",
+              "fieldValue": "={{$json.company_id}}"
+            },
+            {
+              "fieldId": "project_id",
+              "fieldValue": "={{$json.project_id}}"
+            },
+            {
+              "fieldId": "score",
+              "fieldValue": "={{$json.score}}"
+            },
+            {
+              "fieldId": "status",
+              "fieldValue": "={{$json.status}}"
+            },
+            {
+              "fieldId": "task_completion_rate",
+              "fieldValue": "={{$json.task_completion_rate}}"
+            },
+            {
+              "fieldId": "overdue_task_count",
+              "fieldValue": "={{$json.overdue_task_count}}"
+            },
+            {
+              "fieldId": "open_risk_count",
+              "fieldValue": "={{$json.open_risk_count}}"
+            },
+            {
+              "fieldId": "meeting_frequency_days",
+              "fieldValue": "={{$json.meeting_frequency_days}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-save-health",
+      "name": "Supabase: Save Health Snapshot",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        0
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "merge-tasks-meetings-health",
+      "name": "Merge: Tasks + Meetings",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        640,
+        60
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule: Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Get Active Projects",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Get Active Projects": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Get Project Tasks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Supabase: Get Project Meetings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Get Project Tasks": {
+      "main": [
+        [
+          {
+            "node": "Merge: Tasks + Meetings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Get Project Meetings": {
+      "main": [
+        [
+          {
+            "node": "Merge: Tasks + Meetings",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Function: Calculate Health Score": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Save Health Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge: Tasks + Meetings": {
+      "main": [
+        [
+          {
+            "node": "Function: Calculate Health Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

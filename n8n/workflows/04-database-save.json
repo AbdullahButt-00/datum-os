@@ -1,0 +1,585 @@
+{
+  "name": "DATUM - 04 Database Save",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "database/save",
+        "responseMode": "responseNode"
+      },
+      "id": "wh-save",
+      "name": "Webhook: Save AI Output",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "tableId": "meeting_minutes",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "company_id",
+              "fieldValue": "={{$json.body.company_id}}"
+            },
+            {
+              "fieldId": "meeting_id",
+              "fieldValue": "={{$json.body.meeting_id}}"
+            },
+            {
+              "fieldId": "summary",
+              "fieldValue": "={{$json.body.summary}}"
+            },
+            {
+              "fieldId": "minutes_text",
+              "fieldValue": "={{$json.body.meeting_minutes}}"
+            },
+            {
+              "fieldId": "risks",
+              "fieldValue": "={{$json.body.risks}}"
+            },
+            {
+              "fieldId": "followups",
+              "fieldValue": "={{$json.body.followups}}"
+            },
+            {
+              "fieldId": "ai_model",
+              "fieldValue": "llama-3.3-70b-versatile"
+            },
+            {
+              "fieldId": "ai_raw_response",
+              "fieldValue": "={{$json.body}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-minutes",
+      "name": "Supabase: Save Minutes",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        420,
+        -200
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "body.tasks",
+        "options": {}
+      },
+      "id": "split-tasks",
+      "name": "Split: Tasks",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        420,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The AI sometimes ignores the ISO-date instruction (e.g. \"October 10th\" instead of\n// \"2026-10-10\"), which Postgres rejects outright and kills the whole task insert.\n// Null out anything that isn't a strict YYYY-MM-DD date rather than losing the task.\n// Also normalize items the model returns as plain strings, and drop items with no\n// title entirely (tasks.title is NOT NULL, so inserting them can only fail).\nconst isoDateRe = /^\\d{4}-\\d{2}-\\d{2}$/;\nlet t = $input.item.json;\n\n// Split node wraps non-object array elements as { tasks: <value> }\nif (typeof t.tasks === 'string') t = { title: t.tasks };\nelse if (typeof t === 'string') t = { title: t };\n\nconst title = typeof t.title === 'string' ? t.title.trim() : '';\nif (!title) return []; // skip -- nothing insertable\n\nconst due = typeof t.due_date === 'string' && isoDateRe.test(t.due_date) ? t.due_date : null;\nconst validPriorities = ['low', 'medium', 'high', 'urgent'];\nconst priority = validPriorities.includes(t.priority) ? t.priority : 'medium';\nreturn [{ json: { ...t, title, due_date: due, priority } }];"
+      },
+      "id": "fn-sanitize-task",
+      "name": "Function: Sanitize Task",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        530,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "tableId": "tasks",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "company_id",
+              "fieldValue": "={{$('Webhook: Save AI Output').item.json.body.company_id}}"
+            },
+            {
+              "fieldId": "project_id",
+              "fieldValue": "={{$('Webhook: Save AI Output').item.json.body.project_id}}"
+            },
+            {
+              "fieldId": "meeting_id",
+              "fieldValue": "={{$('Webhook: Save AI Output').item.json.body.meeting_id}}"
+            },
+            {
+              "fieldId": "title",
+              "fieldValue": "={{$json.title}}"
+            },
+            {
+              "fieldId": "owner_id",
+              "fieldValue": "={{$json.owner_id_resolved}}"
+            },
+            {
+              "fieldId": "due_date",
+              "fieldValue": "={{$json.due_date}}"
+            },
+            {
+              "fieldId": "priority",
+              "fieldValue": "={{$json.priority}}"
+            },
+            {
+              "fieldId": "description",
+              "fieldValue": "={{$json.description}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-tasks",
+      "name": "Supabase: Insert Task",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        640,
+        -60
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "body.decisions",
+        "options": {}
+      },
+      "id": "split-decisions",
+      "name": "Split: Decisions",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        420,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "tableId": "decision_logs",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "company_id",
+              "fieldValue": "={{$('Webhook: Save AI Output').item.json.body.company_id}}"
+            },
+            {
+              "fieldId": "project_id",
+              "fieldValue": "={{$('Webhook: Save AI Output').item.json.body.project_id}}"
+            },
+            {
+              "fieldId": "meeting_id",
+              "fieldValue": "={{$('Webhook: Save AI Output').item.json.body.meeting_id}}"
+            },
+            {
+              "fieldId": "decision",
+              "fieldValue": "={{$json.decision}}"
+            },
+            {
+              "fieldId": "rationale",
+              "fieldValue": "={{$json.rationale}}"
+            },
+            {
+              "fieldId": "decided_by",
+              "fieldValue": "={{$json.decided_by_resolved}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-decisions",
+      "name": "Supabase: Insert Decision",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        640,
+        80
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "body.crm_notes",
+        "options": {}
+      },
+      "id": "split-crm",
+      "name": "Split: CRM Notes",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        420,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "tableId": "crm_notes",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "company_id",
+              "fieldValue": "={{$('Webhook: Save AI Output').item.json.body.company_id}}"
+            },
+            {
+              "fieldId": "project_id",
+              "fieldValue": "={{$('Webhook: Save AI Output').item.json.body.project_id}}"
+            },
+            {
+              "fieldId": "meeting_id",
+              "fieldValue": "={{$('Webhook: Save AI Output').item.json.body.meeting_id}}"
+            },
+            {
+              "fieldId": "client_name",
+              "fieldValue": "={{$json.client_name}}"
+            },
+            {
+              "fieldId": "note",
+              "fieldValue": "={{$json.note}}"
+            },
+            {
+              "fieldId": "due_date",
+              "fieldValue": "={{$json.due_date}}"
+            },
+            {
+              "fieldId": "owner_name",
+              "fieldValue": "={{$json.owner_name}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-crm",
+      "name": "Supabase: Insert CRM Note",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        640,
+        220
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "tableId": "emails",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "company_id",
+              "fieldValue": "={{$json.body.company_id}}"
+            },
+            {
+              "fieldId": "project_id",
+              "fieldValue": "={{$json.body.project_id}}"
+            },
+            {
+              "fieldId": "meeting_id",
+              "fieldValue": "={{$json.body.meeting_id}}"
+            },
+            {
+              "fieldId": "subject",
+              "fieldValue": "={{$json.body.email_subject}}"
+            },
+            {
+              "fieldId": "body",
+              "fieldValue": "={{$json.body.email_draft}}"
+            },
+            {
+              "fieldId": "status",
+              "fieldValue": "draft"
+            }
+          ]
+        }
+      },
+      "id": "sb-email",
+      "name": "Supabase: Save Email Draft",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        420,
+        360
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "tableId": "meetings",
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{$json.body.meeting_id}}"
+            }
+          ]
+        },
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "status",
+              "fieldValue": "processed"
+            }
+          ]
+        }
+      },
+      "id": "sb-mark-processed",
+      "name": "Supabase: Mark Meeting Processed",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        420,
+        500
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{$env.N8N_WEBHOOK_URL}}/webhook/notifications/dispatch",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{$('Webhook: Save AI Output').item.json.body}}"
+      },
+      "id": "trigger-notify",
+      "name": "Trigger: Notifications (WF05)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        640,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": true } }}"
+      },
+      "id": "resp-save",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        860,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Resolves the AI-extracted owner NAME (e.g. \"John Malik\") to a users.id UUID\n// via a direct Supabase REST lookup. Runs inside a Code node (rather than a\n// separate Supabase node) so the original item fields -- title, due_date,\n// priority -- stay attached to this same item instead of being lost.\n//\n// NOTE on HTTP calls from a Code node: neither the bare global fetch() nor\n// a bare global $helpers exist here -- both throw \"not defined\" (confirmed\n// via live diagnostics). The correct, n8n-documented method is\n// this.helpers.httpRequest(...), which IS bound correctly inside Code node\n// execution. This cost several rounds of silent failures to track down.\nconst t = $input.item.json;\nconst companyId = $('Webhook: Save AI Output').item.json.body.company_id;\n\nconst pick = (obj, keys) => {\n  for (const k of keys) {\n    if (typeof obj[k] === 'string' && obj[k].trim()) return obj[k].trim();\n  }\n  return null;\n};\nconst ownerName = pick(t, ['owner', 'owner_name', 'assignee', 'assigned_to']);\n\nlet owner_id_resolved = null;\nif (ownerName) {\n  try {\n    const rows = await this.helpers.httpRequest({\n      method: 'GET',\n      url: `${$env.SUPABASE_URL}/rest/v1/users`,\n      qs: {\n        company_id: `eq.${companyId}`,\n        full_name: `eq.${ownerName}`,\n        select: 'id',\n        limit: 1\n      },\n      headers: {\n        apikey: $env.SUPABASE_SERVICE_ROLE_KEY,\n        Authorization: `Bearer ${$env.SUPABASE_SERVICE_ROLE_KEY}`\n      },\n      json: true\n    });\n    if (Array.isArray(rows) && rows.length > 0) {\n      owner_id_resolved = rows[0].id;\n    }\n  } catch (err) {\n    owner_id_resolved = null; // lookup failed -- insert the task with no owner rather than losing it\n  }\n}\n\nreturn [{ json: { ...t, owner_id_resolved } }];"
+      },
+      "id": "fn-resolve-task-owner",
+      "name": "Function: Resolve Task Owner",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        585,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Same pattern as Function: Resolve Task Owner, but for decision_logs.decided_by.\n// Uses this.helpers.httpRequest -- see the comment in Resolve Task Owner for\n// why bare fetch()/$helpers don't work in this Code node environment.\nconst t = $input.item.json;\nconst companyId = $('Webhook: Save AI Output').item.json.body.company_id;\nlet decided_by_resolved = null;\n\nif (t.decided_by && typeof t.decided_by === 'string' && t.decided_by.trim()) {\n  try {\n    const rows = await this.helpers.httpRequest({\n      method: 'GET',\n      url: `${$env.SUPABASE_URL}/rest/v1/users`,\n      qs: {\n        company_id: `eq.${companyId}`,\n        full_name: `eq.${t.decided_by.trim()}`,\n        select: 'id',\n        limit: 1\n      },\n      headers: {\n        apikey: $env.SUPABASE_SERVICE_ROLE_KEY,\n        Authorization: `Bearer ${$env.SUPABASE_SERVICE_ROLE_KEY}`\n      },\n      json: true\n    });\n    if (Array.isArray(rows) && rows.length > 0) {\n      decided_by_resolved = rows[0].id;\n    }\n  } catch (err) {\n    decided_by_resolved = null; // lookup failed -- insert the decision with no decider rather than losing it\n  }\n}\n\nreturn [{ json: { decision: t.decision, rationale: t.rationale, decided_by_resolved } }];"
+      },
+      "id": "fn-resolve-decision-decider",
+      "name": "Function: Resolve Decision Decider",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        585,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalizes whatever shape the AI returned for a CRM note. Same defensive\n// reasoning as the decisions branch: the model may return plain strings or\n// objects with varying keys. crm_notes.note is NOT NULL, so items with no\n// note text are SKIPPED (return []) instead of crashing the insert.\n//\n// owner is stored as the raw NAME text (see schema.sql for why) -- CRM\n// action owners are frequently the client's own contact, not a DATUM\n// employee, so there's no users(id) to resolve it against.\nlet c = $input.item.json;\n\n// Split node wraps non-object array elements as { crm_notes: <value> }\nif (typeof c.crm_notes === 'string') c = { note: c.crm_notes };\nelse if (typeof c === 'string') c = { note: c };\n\nconst pick = (obj, keys) => {\n  for (const k of keys) {\n    if (typeof obj[k] === 'string' && obj[k].trim()) return obj[k].trim();\n  }\n  return null;\n};\n\nconst note = pick(c, ['note', 'text', 'description', 'summary']);\nif (!note) return []; // skip -- nothing insertable\n\nconst client_name = pick(c, ['client_name', 'client', 'company', 'account']);\nconst owner_name = pick(c, ['owner', 'owner_name', 'assigned_to', 'by']);\n\nconst isoDateRe = /^\\d{4}-\\d{2}-\\d{2}$/;\nconst due_date = typeof c.due_date === 'string' && isoDateRe.test(c.due_date) ? c.due_date : null;\n\nreturn [{ json: { note, client_name, owner_name, due_date } }];"
+      },
+      "id": "fn-sanitize-crm-note",
+      "name": "Function: Sanitize CRM Note",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        585,
+        180
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook: Save AI Output": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Save Minutes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Split: Tasks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Split: Decisions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Split: CRM Notes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Supabase: Save Email Draft",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Supabase: Mark Meeting Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split: Tasks": {
+      "main": [
+        [
+          {
+            "node": "Function: Sanitize Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Function: Sanitize Task": {
+      "main": [
+        [
+          {
+            "node": "Function: Resolve Task Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split: Decisions": {
+      "main": [
+        [
+          {
+            "node": "Function: Resolve Decision Decider",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split: CRM Notes": {
+      "main": [
+        [
+          {
+            "node": "Function: Sanitize CRM Note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Mark Meeting Processed": {
+      "main": [
+        [
+          {
+            "node": "Trigger: Notifications (WF05)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger: Notifications (WF05)": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Function: Resolve Task Owner": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Insert Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Function: Resolve Decision Decider": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Insert Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Function: Sanitize CRM Note": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Insert CRM Note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  }
+}

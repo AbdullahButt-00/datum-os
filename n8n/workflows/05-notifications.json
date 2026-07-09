@@ -1,0 +1,300 @@
+{
+  "name": "DATUM - 05 Notifications",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "notifications/dispatch",
+        "responseMode": "responseNode"
+      },
+      "id": "wh-dispatch",
+      "name": "Webhook: Dispatch",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{$json.body.email_subject || ('Meeting Follow-up: ' + $json.body.meeting_id)}}",
+        "message": "={{$json.body.email_draft}}"
+      },
+      "id": "gmail-draft",
+      "name": "Gmail: Create Draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [
+        420,
+        -120
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "3",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "body.calendar_events",
+        "options": {}
+      },
+      "id": "split-events",
+      "name": "Split: Calendar Events",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        420,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Drop any calendar event where the AI didn't produce a genuinely parseable\n// start_time -- Google Calendar's API rejects malformed datetimes outright,\n// and start_time is a required column on calendar_events, so there's nothing\n// useful to insert if it's missing/invalid. Returning [] here skips this item.\n//\n// TIMEZONE HANDLING: the prompt (WF03) instructs the model to return naive\n// local time with NO \"Z\"/offset suffix (e.g. \"2025-10-16T14:00:00\" for\n// \"2:00 PM\"). If we fed that straight into `new Date(...).toISOString()`,\n// JS treats the naive string as UTC on a UTC-configured server, so \"14:00\"\n// silently became \"10:00 AM Eastern\" once Google Calendar rendered it --\n// a straight 4-5 hour shift, not a parsing failure. Instead we explicitly\n// attach the correct business-timezone offset before constructing a Date,\n// so the wall-clock number the AI extracted is what lands on the calendar.\n//\n// PARSING TOLERANCE: models are sloppy about format details even when\n// instructed -- accept all of these rather than silently dropping events:\n//   2025-10-16T14:00:00        (full, as instructed)\n//   2025-10-16T14:00           (no seconds -- very common)\n//   2025-10-16 14:00:00        (space instead of T)\n//   2025-10-16                 (date only -> defaults to 09:00 local)\n//   ...Z or ...+05:00 suffixed (explicit timezone -> trusted as-is)\n//\n// Defaults to Pakistan Standard Time (+05:00 year-round, no DST). Override\n// via BUSINESS_UTC_OFFSET_STANDARD / BUSINESS_UTC_OFFSET_DST env vars if the\n// office these meetings are for is elsewhere -- e.g. US Eastern would be\n// '-05:00' / '-04:00'. The DST calculation below (2nd Sunday of March ->\n// 1st Sunday of November) is the current US rule; it only matters if you\n// override the two env vars to a zone that actually observes DST -- it has\n// no effect while both offsets default to the same +05:00 value.\nfunction nthSundayUTC(year, month1to12, n) {\n  const d = new Date(Date.UTC(year, month1to12 - 1, 1));\n  const firstDow = d.getUTCDay();\n  const firstSunday = 1 + ((7 - firstDow) % 7);\n  return firstSunday + (n - 1) * 7;\n}\nfunction isUsDST(year, month1to12, day) {\n  const marchSecondSunday = nthSundayUTC(year, 3, 2);\n  const novFirstSunday = nthSundayUTC(year, 11, 1);\n  const dstStart = Date.UTC(year, 2, marchSecondSunday, 2);\n  const dstEnd = Date.UTC(year, 10, novFirstSunday, 2);\n  const target = Date.UTC(year, month1to12 - 1, day);\n  return target >= dstStart && target < dstEnd;\n}\nfunction toBusinessIso(raw) {\n  if (!raw || typeof raw !== 'string') return null;\n  const str = raw.trim();\n\n  // Explicit timezone marker present -- trust it as-is.\n  if (/[Zz]$|[+-]\\d{2}:?\\d{2}$/.test(str)) {\n    const d = new Date(str);\n    return isNaN(d.getTime()) ? null : d.toISOString();\n  }\n\n  // Naive local time: date, optionally followed by T-or-space time,\n  // with optional seconds.\n  const m = str.match(/^(\\d{4})-(\\d{2})-(\\d{2})(?:[T ](\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?$/);\n  if (!m) return null;\n  const y = Number(m[1]), mo = Number(m[2]), day = Number(m[3]);\n  const h = m[4] !== undefined ? Number(m[4]) : 9; // date-only -> default 09:00 local\n  const mi = m[5] !== undefined ? Number(m[5]) : 0;\n  const s = m[6] !== undefined ? Number(m[6]) : 0;\n\n  // Defaults to Pakistan Standard Time (+05:00, no DST observed at all --\n  // std and dst defaults are intentionally identical). Override via\n  // BUSINESS_UTC_OFFSET_STANDARD / BUSINESS_UTC_OFFSET_DST env vars if the\n  // office these meetings are for is actually somewhere else (e.g. US\n  // Eastern would be '-05:00' / '-04:00').\n  const stdOffset = $env.BUSINESS_UTC_OFFSET_STANDARD || '+05:00';\n  const dstOffset = $env.BUSINESS_UTC_OFFSET_DST || '+05:00';\n  const offset = isUsDST(y, mo, day) ? dstOffset : stdOffset;\n  const pad = (n, w = 2) => String(n).padStart(w, '0');\n  const withOffset = `${pad(y, 4)}-${pad(mo)}-${pad(day)}T${pad(h)}:${pad(mi)}:${pad(s)}${offset}`;\n  const d = new Date(withOffset);\n  return isNaN(d.getTime()) ? null : d.toISOString();\n}\n\nconst e = $input.item.json;\nconst start = toBusinessIso(e.start_time);\nif (!start) {\n  // Make skips diagnosable from the execution log instead of silent.\n  // Specifically flag the \"time with no date\" case (e.g. \"14:00:00\") since\n  // it's a distinct, recurring AI extraction miss, not a formatting quirk.\n  const looksTimeOnly = typeof e.start_time === 'string' && /^\\d{1,2}:\\d{2}(:\\d{2})?$/.test(e.start_time.trim());\n  if (looksTimeOnly) {\n    console.log('Skipping calendar event -- AI returned a TIME with no DATE:', JSON.stringify(e.start_time), '(title:', JSON.stringify(e.title), ') -- this needs a full YYYY-MM-DDTHH:MM:SS, see the prompt rule about never returning time alone.');\n  } else {\n    console.log('Skipping calendar event -- unparseable start_time:', JSON.stringify(e.start_time), 'title:', JSON.stringify(e.title));\n  }\n  return [];\n}\n\nlet end = toBusinessIso(e.end_time);\nif (!end) {\n  end = new Date(new Date(start).getTime() + 60 * 60 * 1000).toISOString(); // default 1-hour duration\n}\n\n// The model occasionally omits a title despite instructions -- never create\n// a genuinely untitled event.\nconst title = (typeof e.title === 'string' && e.title.trim()) ? e.title.trim() : 'Meeting';\n\nreturn [{ json: { ...e, title, start_time: start, end_time: end } }];"
+      },
+      "id": "fn-validate-event",
+      "name": "Function: Validate Event Date",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        530,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "calendar": "primary",
+        "start": "={{$json.start_time}}",
+        "end": "={{$json.end_time}}",
+        "additionalFields": {
+          "summary": "={{$json.title}}",
+          "description": "={{$json.description}}",
+          "location": "={{$json.location}}"
+        }
+      },
+      "id": "gcal-create",
+      "name": "Google Calendar: Create Event",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1,
+      "position": [
+        640,
+        20
+      ],
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "4",
+          "name": "Google Calendar account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "tableId": "calendar_events",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "company_id",
+              "fieldValue": "={{$('Webhook: Dispatch').item.json.body.company_id}}"
+            },
+            {
+              "fieldId": "project_id",
+              "fieldValue": "={{$('Webhook: Dispatch').item.json.body.project_id}}"
+            },
+            {
+              "fieldId": "title",
+              "fieldValue": "={{$('Function: Validate Event Date').item.json.title}}"
+            },
+            {
+              "fieldId": "start_time",
+              "fieldValue": "={{$('Function: Validate Event Date').item.json.start_time}}"
+            },
+            {
+              "fieldId": "google_event_id",
+              "fieldValue": "={{$json.id}}"
+            },
+            {
+              "fieldId": "description",
+              "fieldValue": "={{$('Function: Validate Event Date').item.json.description}}"
+            },
+            {
+              "fieldId": "meeting_id",
+              "fieldValue": "={{$('Webhook: Dispatch').item.json.body.meeting_id}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-calendar-row",
+      "name": "Supabase: Save Calendar Row",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        860,
+        20
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "tableId": "notifications",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "company_id",
+              "fieldValue": "={{$json.body.company_id}}"
+            },
+            {
+              "fieldId": "user_id",
+              "fieldValue": "={{$json.owner_id_resolved}}"
+            },
+            {
+              "fieldId": "type",
+              "fieldValue": "system"
+            },
+            {
+              "fieldId": "title",
+              "fieldValue": "Meeting processed"
+            },
+            {
+              "fieldId": "body",
+              "fieldValue": "={{$json.body.summary}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-notification",
+      "name": "Supabase: Insert Notification",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        420,
+        160
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": true } }}"
+      },
+      "id": "resp-dispatch",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// notifications.user_id is NOT NULL, but the AI-processed meeting payload has\n// no single \"meeting owner\" field to notify -- it only has per-task owners.\n// Fallback chain: project.owner_id -> meeting.created_by -> company admin\n// (every company always has one, since /signup creates the founding user\n// with role='admin'). Only if literally none of these exist do we skip\n// (return []) rather than violate NOT NULL.\n//\n// NOTE on HTTP calls from a Code node: neither bare fetch() nor bare\n// $helpers exist here -- both throw \"not defined\" (confirmed via live\n// diagnostics). The correct method is this.helpers.httpRequest(...).\nconst item = $input.item.json;\nconst companyId = item.body.company_id;\nconst projectId = item.body.project_id;\nconst meetingId = item.body.meeting_id;\nlet owner_id_resolved = null;\n\nasync function fetchOne(table, filters, select) {\n  try {\n    const rows = await this.helpers.httpRequest({\n      method: 'GET',\n      url: `${$env.SUPABASE_URL}/rest/v1/${table}`,\n      qs: { ...filters, select, limit: 1 },\n      headers: {\n        apikey: $env.SUPABASE_SERVICE_ROLE_KEY,\n        Authorization: `Bearer ${$env.SUPABASE_SERVICE_ROLE_KEY}`\n      },\n      json: true\n    });\n    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;\n  } catch (err) {\n    return null;\n  }\n}\nconst boundFetchOne = fetchOne.bind(this);\n\nif (projectId) {\n  const project = await boundFetchOne('projects', { id: `eq.${projectId}` }, 'owner_id');\n  if (project && project.owner_id) owner_id_resolved = project.owner_id;\n}\n\nif (!owner_id_resolved && meetingId) {\n  const meeting = await boundFetchOne('meetings', { id: `eq.${meetingId}` }, 'created_by');\n  if (meeting && meeting.created_by) owner_id_resolved = meeting.created_by;\n}\n\nif (!owner_id_resolved && companyId) {\n  const admin = await boundFetchOne(\n    'users',\n    { company_id: `eq.${companyId}`, role: 'eq.admin', order: 'created_at.asc' },\n    'id'\n  );\n  if (admin && admin.id) owner_id_resolved = admin.id;\n}\n\nif (!owner_id_resolved) return []; // no recipient anywhere -- skip rather than violate NOT NULL\n\nreturn [{ json: { ...item, owner_id_resolved } }];"
+      },
+      "id": "fn-resolve-notification-recipient",
+      "name": "Function: Resolve Notification Recipient",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        255,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook: Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Gmail: Create Draft",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Split: Calendar Events",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Function: Resolve Notification Recipient",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split: Calendar Events": {
+      "main": [
+        [
+          {
+            "node": "Function: Validate Event Date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Function: Validate Event Date": {
+      "main": [
+        [
+          {
+            "node": "Google Calendar: Create Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Calendar: Create Event": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Save Calendar Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Function: Resolve Notification Recipient": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Insert Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  }
+}

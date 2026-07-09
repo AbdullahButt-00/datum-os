@@ -1,0 +1,73 @@
+{
+  "name": "DATUM - 02 Meeting Upload",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "meetings/upload", "responseMode": "responseNode", "options": { "binaryData": true } },
+      "id": "wh-upload", "name": "Webhook: Upload Transcript", "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2, "position": [200, 0]
+    },
+    {
+      "parameters": { "operation": "create", "tableId": "meetings",
+        "fieldsUi": { "fieldValues": [
+          { "fieldId": "company_id", "fieldValue": "={{$json.body.company_id}}" },
+          { "fieldId": "project_id", "fieldValue": "={{$json.body.project_id}}" },
+          { "fieldId": "title", "fieldValue": "={{$json.body.title}}" },
+          { "fieldId": "status", "fieldValue": "transcript_uploaded" }
+        ] } },
+      "id": "sb-meeting", "name": "Supabase: Create Meeting", "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1, "position": [420, 0], "credentials": { "supabaseApi": { "id": "1", "name": "Supabase account" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SUPABASE_URL}}/storage/v1/object/meeting-transcripts/{{$node[\"Supabase: Create Meeting\"].json.id}}.txt",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [
+          { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" },
+          { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" },
+          { "name": "Content-Type", "value": "text/plain" }
+        ] },
+        "sendBody": true,
+        "specifyBody": "raw",
+        "rawContentType": "text/plain",
+        "body": "={{$node[\"Webhook: Upload Transcript\"].json.body.transcript_text}}"
+      },
+      "id": "sb-storage", "name": "Supabase Storage: Save Transcript", "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4, "position": [640, 0]
+    },
+
+    {
+      "parameters": { "operation": "create", "tableId": "meeting_transcripts",
+        "fieldsUi": { "fieldValues": [
+          { "fieldId": "company_id", "fieldValue": "={{$node[\"Webhook: Upload Transcript\"].json.body.company_id}}" },
+          { "fieldId": "meeting_id", "fieldValue": "={{$node[\"Supabase: Create Meeting\"].json.id}}" },
+          { "fieldId": "storage_path", "fieldValue": "=meeting-transcripts/{{$node[\"Supabase: Create Meeting\"].json.id}}.txt" },
+          { "fieldId": "raw_text", "fieldValue": "={{$node[\"Webhook: Upload Transcript\"].json.body.transcript_text}}" }
+        ] } },
+      "id": "sb-transcript-row", "name": "Supabase: Insert Transcript Row", "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1, "position": [860, 0], "credentials": { "supabaseApi": { "id": "1", "name": "Supabase account" } }
+    },
+    {
+      "parameters": { "url": "={{$env.N8N_WEBHOOK_URL}}/webhook/meetings/process", "method": "POST",
+        "sendBody": true, "bodyParameters": { "parameters": [{ "name": "meeting_id", "value": "={{$node[\"Supabase: Create Meeting\"].json.id}}" }] } },
+      "id": "trigger-process", "name": "Trigger: AI Processing", "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4, "position": [1080, 100], "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{ { \"success\": true, \"meeting_id\": $node[\"Supabase: Create Meeting\"].json.id } }}" },
+      "id": "resp-upload", "name": "Respond", "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1, "position": [1080, -100]
+    }
+  ],
+  "connections": {
+    "Webhook: Upload Transcript": { "main": [[{ "node": "Supabase: Create Meeting", "type": "main", "index": 0 }]] },
+    "Supabase: Create Meeting": { "main": [[{ "node": "Supabase Storage: Save Transcript", "type": "main", "index": 0 }]] },
+    "Supabase Storage: Save Transcript": { "main": [[{ "node": "Supabase: Insert Transcript Row", "type": "main", "index": 0 }]] },
+    "Supabase: Insert Transcript Row": { "main": [[
+      { "node": "Respond", "type": "main", "index": 0 },
+      { "node": "Trigger: AI Processing", "type": "main", "index": 0 }
+    ]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

@@ -1,0 +1,356 @@
+{
+  "name": "DATUM - 06 Daily Brief",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "cron-8am",
+      "name": "Schedule: 8 AM Daily",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "users",
+        "returnAll": true
+      },
+      "id": "sb-users",
+      "name": "Supabase: Get Active Users",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        420,
+        0
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "tasks",
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "company_id",
+              "condition": "eq",
+              "keyValue": "={{$json.company_id}}"
+            },
+            {
+              "keyName": "status",
+              "condition": "neq",
+              "keyValue": "completed"
+            }
+          ]
+        }
+      },
+      "id": "sb-user-tasks",
+      "name": "Supabase: Get User Tasks",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        640,
+        -100
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "meetings",
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "meeting_date",
+              "condition": "eq",
+              "keyValue": "={{$today}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-today-meetings",
+      "name": "Supabase: Get Today's Meetings",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        640,
+        40
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs ONCE TOTAL (mode: \"Run Once for All Items\"), looping internally over\n// every active user to build one brief-data object per user. Each user gets\n// the SAME company-wide overview (all open tasks and today's meetings for\n// their company, regardless of who owns them) -- this is a team-wide digest,\n// not a personal to-do list. Still scoped by company_id so one company's\n// admin never sees another company's data (both queries run on the\n// service-role credential, bypassing RLS).\nconst users = $('Supabase: Get Active Users').all().map(i => i.json).filter(u => u && u.id);\nconst allTasks = $('Supabase: Get User Tasks').all().map(i => i.json).filter(t => t && t.id);\nconst allMeetings = $('Supabase: Get Today\\'s Meetings').all().map(i => i.json).filter(m => m && m.id);\n\nreturn users.map(user => {\n  const tasks = allTasks.filter(t => t.company_id === user.company_id);\n  const meetings = allMeetings.filter(m => m.company_id === user.company_id);\n  const overdue = tasks.filter(t => t.due_date && new Date(t.due_date) < new Date());\n  const blocked = tasks.filter(t => t.status === 'blocked');\n  return {\n    json: {\n      user_id: user.id,\n      company_id: user.company_id,\n      data: { pending_tasks: tasks, overdue_tasks: overdue, blocked_items: blocked, todays_meetings: meetings }\n    }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "fn-build-brief-data",
+      "name": "Function: Build Brief Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "method": "POST",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "groqApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"model\": \"llama-3.3-70b-versatile\", \"temperature\": 0.2, \"max_tokens\": 900, \"response_format\": { \"type\": \"json_object\" }, \"messages\": [ { \"role\": \"system\", \"content\": \"You are DATUM's daily brief generator, writing for a busy project manager who needs real detail, not just a bare list. Organize into sections in this priority order (omit any section that has nothing to report): Overdue Tasks, Today's Meetings, Blocked Items, Pending Tasks. Each item string must include the concrete detail available -- task title AND due date AND priority (e.g. 'Finalize foundation drawings -- due Oct 10, high priority'); meeting title AND time (e.g. 'Design Review Meeting -- 2:00 PM'); for blocked items, include why if that context exists. Never invent detail that is not present in the data provided. Return ONLY valid JSON: { sections: [ { title, items: [] } ] }\" }, { \"role\": \"user\", \"content\": JSON.stringify($json.data) } ] } }}"
+      },
+      "id": "http-groq-brief",
+      "name": "Groq: Generate Brief",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1080,
+        0
+      ],
+      "credentials": {
+        "groqApi": {
+          "id": "9",
+          "name": "Groq account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/daily_briefs?on_conflict=company_id,user_id,brief_date",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "resolution=merge-duplicates,return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"company_id\": $node['Function: Build Brief Data'].json.company_id, \"user_id\": $node['Function: Build Brief Data'].json.user_id, \"brief_date\": $today.toFormat('yyyy-MM-dd'), \"content_json\": JSON.parse($json.choices[0].message.content) } }}"
+      },
+      "id": "sb-upsert-daily-brief",
+      "name": "Supabase: Save Daily Brief",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ 'Your DATUM Daily Brief -- ' + new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) }}",
+        "message": "={{$json.email_body}}"
+      },
+      "id": "gmail-brief",
+      "name": "Gmail: Draft Brief Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "3",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "merge-tasks-meetings",
+      "name": "Merge: Tasks + Meetings",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        640,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Supabase echoes back content_json as a genuine JS object ({ sections: [...] }),\n// not a string -- passing that object directly into Gmail's \"message\" field\n// crashed with \"this.getNodeParameter(...).trim is not a function\", since\n// Gmail expects real text, not an object. This builds a properly formatted\n// plain-text email body from the structured brief instead.\nconst content = $json.content_json;\nconst sections = (content && Array.isArray(content.sections)) ? content.sections : [];\n\nconst dateStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });\n\nconst body = sections\n  .filter(s => s && Array.isArray(s.items) && s.items.length > 0)\n  .map(s => `${s.title}:\\n` + s.items.map(item => `- ${item}`).join('\\n'))\n  .join('\\n\\n');\n\nconst email_body = `Good morning,\\n\\nHere is your DATUM daily brief for ${dateStr}.\\n\\n${body || \"Nothing to report today -- you're all caught up.\"}\\n\\n-- DATUM`;\n\nreturn [{ json: { ...$json, email_body } }];"
+      },
+      "id": "fn-format-brief-email",
+      "name": "Function: Format Brief Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1060,
+        20
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule: 8 AM Daily": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Get Active Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Get Active Users": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Get User Tasks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Supabase: Get Today's Meetings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Get User Tasks": {
+      "main": [
+        [
+          {
+            "node": "Merge: Tasks + Meetings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Get Today's Meetings": {
+      "main": [
+        [
+          {
+            "node": "Merge: Tasks + Meetings",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Function: Build Brief Data": {
+      "main": [
+        [
+          {
+            "node": "Groq: Generate Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq: Generate Brief": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Save Daily Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Save Daily Brief": {
+      "main": [
+        [
+          {
+            "node": "Function: Format Brief Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge: Tasks + Meetings": {
+      "main": [
+        [
+          {
+            "node": "Function: Build Brief Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Function: Format Brief Email": {
+      "main": [
+        [
+          {
+            "node": "Gmail: Draft Brief Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

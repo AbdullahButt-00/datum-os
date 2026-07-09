@@ -1,0 +1,288 @@
+{
+  "name": "DATUM - 03 AI Processing",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "meetings/process",
+        "responseMode": "responseNode"
+      },
+      "id": "wh-process",
+      "name": "Webhook: Process Meeting",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "tableId": "meetings",
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{$json.body.meeting_id}}"
+            }
+          ]
+        }
+      },
+      "id": "sb-get-meeting",
+      "name": "Supabase: Get Meeting",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        420,
+        0
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fetches all project-memory context (open tasks, recent decisions, CRM\n// notes, the transcript) via direct REST calls instead of chaining separate\n// Supabase getAll nodes through a Merge node. That architecture (parallel\n// branches -> Merge -> named $('Node').all() references) proved fragile in\n// practice: once real data had more than a couple of rows, item counts\n// multiplied unpredictably downstream, producing duplicated task/decision\n// entries and, worse, a genuinely BLANK transcript in the final prompt\n// despite the real transcript existing correctly in the database. Doing all\n// four lookups as plain async REST calls inside one Code node sidesteps that\n// whole class of n8n pairedItem/lineage bugs entirely -- same pattern\n// (this.helpers.httpRequest) already proven reliable in WF04/WF05.\nconst meeting = $node['Supabase: Get Meeting'].json;\n\nasync function getAll(table, qs) {\n  try {\n    const rows = await this.helpers.httpRequest({\n      method: 'GET',\n      url: `${$env.SUPABASE_URL}/rest/v1/${table}`,\n      qs,\n      headers: {\n        apikey: $env.SUPABASE_SERVICE_ROLE_KEY,\n        Authorization: `Bearer ${$env.SUPABASE_SERVICE_ROLE_KEY}`\n      },\n      json: true\n    });\n    return Array.isArray(rows) ? rows : [];\n  } catch (err) {\n    return [];\n  }\n}\nconst boundGetAll = getAll.bind(this);\n\nconst [openTaskRows, decisionRows, crmRows, transcriptRows] = await Promise.all([\n  boundGetAll('tasks', { project_id: `eq.${meeting.project_id}`, status: 'neq.completed', select: 'title,owner_id,due_date,status', limit: 20 }),\n  boundGetAll('decision_logs', { project_id: `eq.${meeting.project_id}`, select: 'decision,reference_code', limit: 10 }),\n  boundGetAll('crm_notes', { project_id: `eq.${meeting.project_id}`, select: 'client_name,note', limit: 10 }),\n  boundGetAll('meeting_transcripts', { meeting_id: `eq.${meeting.id}`, select: 'raw_text', limit: 1 }),\n]);\n\nconst openTasks = openTaskRows.filter(t => t && t.title).map(t => ({ title: t.title, owner: t.owner_id, due: t.due_date, status: t.status }));\nconst decisions = decisionRows.filter(d => d && d.decision).map(d => ({ decision: d.decision, ref: d.reference_code }));\nconst crm = crmRows.filter(c => c && c.note).map(c => ({ client: c.client_name, note: c.note }));\nconst transcript = (transcriptRows[0] && transcriptRows[0].raw_text) || '';\n\nconst systemPrompt = `You are DATUM, an AI project-memory engine for architecture, engineering, and construction professional service firms.\n\nRULES:\n- Always return ONLY valid JSON. No markdown, no code fences, no preamble.\n- Never hallucinate. Never invent tasks, decisions, or owners.\n- Only extract facts that are explicitly present in the transcript or memory provided.\n- Assign an owner to a task, or a decided_by to a decision, ONLY if a person is explicitly named as responsible.\n- Write meeting minutes in a concise, professional tone suitable for a client file.\n- Use the provided PROJECT MEMORY (open tasks, decisions, CRM notes) as context to keep continuity across meetings, but do not duplicate items that are still open unless they were explicitly revisited.\n- tasks[].due_date and calendar_events[].start_time/end_time MUST be either null or strict ISO 8601 (YYYY-MM-DD for dates, YYYY-MM-DDTHH:MM:SS for datetimes) -- never natural language like \"October 10th\".\n- tasks[].description and calendar_events[].description should be one short sentence of context beyond the title (e.g. what the task involves, why it matters) -- null if the transcript gives nothing beyond the title itself. Do not pad with invented detail.\n- crm_notes[] represent action items tied to a specific client, distinct from internal project tasks. Group naturally by client_name. Each item needs an \"owner\" ONLY if a person is explicitly named as responsible for that client action, and a \"due_date\" ONLY if one is explicitly stated, in strict ISO 8601 (YYYY-MM-DD) -- otherwise null for either.\n- email_subject should be a short, human-readable line naming the project/topic (e.g. \"Sage Development Corp \u2014 Site Review Follow-up\"), never an internal ID.\n- email_draft is sent as a PLAIN TEXT email body (no markdown rendering, no HTML) -- so its structure must be readable as plain text: separate every section with a blank line (a real newline character, not just a period), never run a paragraph straight into a bulleted list or the next section. Use this exact structure:\n  Dear <recipient>,\n  <blank line>\n  <1-2 sentence summary of the meeting>\n  <blank line>\n  Key decisions:\n  - <decision 1>\n  - <decision 2 if any>\n  <blank line>\n  Action items:\n  - <item> (Owner: <name>, Due: <date or \"TBD\">)\n  <blank line>\n  Best regards,\n  <sender name>\n  Base it only on facts already present elsewhere in this JSON -- do not introduce new facts. If there are no decisions or no action items, omit that whole section rather than leaving an empty header.\n- Every task, decision, and calendar_event you return MUST have a non-empty title/decision/summary line -- if the transcript is too vague to name it clearly, use your best concise label rather than leaving it blank.\n- calendar_events[].location should be filled in whenever the transcript states or implies one (e.g. \"at our office\", \"on site\", a named building/address) -- do not leave it null just because it's informal.\n- calendar_events[].start_time/end_time MUST always include BOTH a full date AND a time, e.g. \"2025-10-16T14:00:00\" -- NEVER a time alone like \"14:00:00\". A time with no date cannot be scheduled and will be discarded entirely, silently losing the event. If the transcript gives a date without a year (\"Thursday, October 16th\"), infer the year from the meeting's own date/context (today's date is provided below) and pick the next real-world occurrence of that weekday+date combination -- do not guess a year that doesn't match the stated weekday.\n- calendar_events[].start_time/end_time must represent the LOCAL wall-clock time as stated in the transcript, written as naive ISO 8601 with NO timezone suffix (no \"Z\", no \"+/-HH:MM\") -- e.g. \"2:00 PM\" becomes \"...T14:00:00\", not a UTC-converted value. Downstream code attaches the correct timezone offset; adding your own would double-convert it and produce the wrong time.\n- If information is not present, use null or an empty array/string -- do not guess.\n\nOUTPUT SCHEMA (must match exactly):\n{\n  \"summary\": \"string\",\n  \"meeting_minutes\": \"string\",\n  \"tasks\": [\n    { \"title\": \"string\", \"description\": \"string|null\", \"owner\": \"string|null\", \"due_date\": \"YYYY-MM-DD|null\", \"priority\": \"low|medium|high|urgent\" }\n  ],\n  \"decisions\": [\n    { \"decision\": \"string\", \"rationale\": \"string|null\", \"decided_by\": \"string|null\" }\n  ],\n  \"crm_notes\": [\n    { \"client_name\": \"string|null\", \"note\": \"string\", \"owner\": \"string|null\", \"due_date\": \"YYYY-MM-DD|null\" }\n  ],\n  \"email_subject\": \"string\",\n  \"email_draft\": \"string\",\n  \"calendar_events\": [\n    { \"title\": \"string\", \"description\": \"string|null\", \"start_time\": \"ISO8601|null\", \"end_time\": \"ISO8601|null\", \"location\": \"string|null\" }\n  ],\n  \"risks\": [\"string\"],\n  \"followups\": [\"string\"]\n}`;\n\nconst userPrompt = `TODAY'S DATE: ${new Date().toISOString().slice(0, 10)}\n\nPROJECT MEMORY:\n- Outstanding tasks: ${JSON.stringify(openTasks)}\n- Recent decisions: ${JSON.stringify(decisions)}\n- CRM notes: ${JSON.stringify(crm)}\n\nNEW TRANSCRIPT:\n${transcript}\n\nExtract structured project knowledge from the NEW TRANSCRIPT above, using PROJECT MEMORY only for continuity context. Return ONLY the JSON object described in the system prompt.`;\n\nreturn [{ json: { meeting_id: meeting.id, company_id: meeting.company_id, project_id: meeting.project_id, systemPrompt, userPrompt } }];"
+      },
+      "id": "fn-build-prompt",
+      "name": "Function: Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "method": "POST",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "groqApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"model\": \"llama-3.3-70b-versatile\", \"temperature\": 0.2, \"max_tokens\": 2200, \"response_format\": { \"type\": \"json_object\" }, \"messages\": [ { \"role\": \"system\", \"content\": $json.systemPrompt }, { \"role\": \"user\", \"content\": $json.userPrompt } ] } }}"
+      },
+      "id": "http-groq",
+      "name": "Groq: Chat Completion",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1740,
+        0
+      ],
+      "credentials": {
+        "groqApi": {
+          "id": "9",
+          "name": "Groq account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate the JSON returned by Groq\nlet parsed;\ntry {\n  const raw = $json.choices[0].message.content;\n  parsed = JSON.parse(raw);\n} catch (e) {\n  throw new Error('AI response failed JSON validation: ' + e.message);\n}\nconst required = ['summary','meeting_minutes','tasks','decisions','crm_notes','email_draft','calendar_events','risks','followups'];\nfor (const key of required) {\n  if (!(key in parsed)) throw new Error('Missing required field: ' + key);\n}\n// email_subject is new and useful but not worth failing the whole meeting over\n// if an older prompt/model response omits it -- fall back to a generic subject.\nif (!parsed.email_subject || typeof parsed.email_subject !== 'string') {\n  parsed.email_subject = 'Meeting Follow-up';\n}\nreturn [{ json: { ...parsed, meeting_id: $node['Function: Build Prompt'].json.meeting_id, company_id: $node['Function: Build Prompt'].json.company_id, project_id: $node['Function: Build Prompt'].json.project_id } }];"
+      },
+      "id": "fn-validate",
+      "name": "Function: Validate JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.N8N_WEBHOOK_URL}}/webhook/database/save",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}"
+      },
+      "id": "trigger-db-save",
+      "name": "Trigger: Database Save (WF04)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2180,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": true } }}"
+      },
+      "id": "resp-process",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "tableId": "meetings",
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{$node[\"Function: Validate JSON\"].json.meeting_id}}"
+            }
+          ]
+        },
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "status",
+              "fieldValue": "failed"
+            }
+          ]
+        }
+      },
+      "id": "sb-mark-failed",
+      "name": "Supabase: Mark Meeting Failed",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        100
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": false, \"error\": \"Workflow 04 (Database Save) could not be reached \u2014 check that it is Activated in n8n. Meeting marked as failed.\" } }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "resp-process-error",
+      "name": "Respond: Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        2620,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook: Process Meeting": {
+      "main": [
+        [
+          {
+            "node": "Supabase: Get Meeting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Get Meeting": {
+      "main": [
+        [
+          {
+            "node": "Function: Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Function: Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "Groq: Chat Completion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq: Chat Completion": {
+      "main": [
+        [
+          {
+            "node": "Function: Validate JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Function: Validate JSON": {
+      "main": [
+        [
+          {
+            "node": "Trigger: Database Save (WF04)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger: Database Save (WF04)": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Supabase: Mark Meeting Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase: Mark Meeting Failed": {
+      "main": [
+        [
+          {
+            "node": "Respond: Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  }
+}
